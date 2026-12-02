@@ -17,14 +17,17 @@ export async function startConsumer() {
   console.log(`✅ Kafka consumer listening on topic "${env.kafka.topic}"`);
 
   await consumer.run({
-    eachMessage: async ({ message }) => {
+    eachMessage: async ({ topic, partition, message }) => {
       try {
         const event = JSON.parse(message.value.toString());
+        // Older producers may not supply event_id; the Kafka position is stable across retries.
+        event.event_id ||= `kafka:${topic}:${partition}:${message.offset}`;
         console.log("📥 Kafka event:", event.event_type, event.product_id, event.quantity);
         await processEvent(event);
       } catch (err) {
-        // Never crash the consumer on a bad message — log & move on.
-        console.error("❌ Failed to process Kafka message:", err.message);
+        console.error("Failed to process Kafka message:", err.message);
+        // Let KafkaJS retry; do not commit an event that failed to persist.
+        throw err;
       }
     },
   });
