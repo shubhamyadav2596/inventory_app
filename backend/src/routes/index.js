@@ -1,16 +1,29 @@
-import jwt from "jsonwebtoken";
-import env from "../config/env.js";
+import { Router } from "express";
+import { login } from "../controllers/authController.js";
+import { requireAuth } from "../middleware/auth.js";
+import {
+  stockOverview,
+  ledger,
+  batches,
+  stream,
+} from "../controllers/inventoryController.js";
+import { pushEvent, simulate } from "../controllers/eventController.js";
 
-/** Verifies the Bearer token issued by /api/auth/login. */
-export function requireAuth(req, res, next) {
-  const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : req.query.token || null;
-  if (!token) return res.status(401).json({ error: "Missing token" });
+const router = Router();
 
-  try {
-    req.user = jwt.verify(token, env.jwtSecret);
-    next();
-  } catch {
-    return res.status(401).json({ error: "Invalid or expired token" });
-  }
-}
+// ---- Public ----
+router.get("/health", (req, res) => res.json({ status: "ok", ts: new Date().toISOString() }));
+router.post("/auth/login", login);
+
+// ---- Protected (JWT) ----
+router.get("/inventory", requireAuth, stockOverview);
+router.get("/ledger", requireAuth, ledger);
+router.get("/batches/:productId", requireAuth, batches);
+router.post("/events", requireAuth, pushEvent);
+router.post("/simulate", requireAuth, simulate);
+
+// SSE — EventSource cannot send headers, so token is passed as ?token=
+// (kept simple for the assignment; validated inside controller if needed)
+router.get("/stream", requireAuth, stream);
+
+export default router;
