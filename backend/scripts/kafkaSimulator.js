@@ -1,6 +1,7 @@
 
 import "dotenv/config";
 import { Kafka } from "kafkajs";
+import { randomUUID } from "node:crypto";
 
 const kafka = new Kafka({
   clientId: "inventory-simulator",
@@ -21,7 +22,7 @@ const rand = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 function makeEvent(i) {
   const product_id = PRODUCTS[rand(0, PRODUCTS.length - 1)];
   const isPurchase = i < 2 || Math.random() < 0.55; // seed stock first
-  const base = { product_id, quantity: rand(5, 50), timestamp: new Date().toISOString() };
+  const base = { event_id: randomUUID(), product_id, quantity: rand(5, 50), timestamp: new Date().toISOString() };
   return isPurchase
     ? { ...base, event_type: "purchase", unit_price: Number((80 + Math.random() * 60).toFixed(2)) }
     : { ...base, event_type: "sale", quantity: rand(1, 15) };
