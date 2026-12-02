@@ -6,6 +6,11 @@ CREATE TABLE IF NOT EXISTS products (
   created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS processed_events (
+  event_id VARCHAR(120) PRIMARY KEY,
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- 2. Inventory batches — 
 CREATE TABLE IF NOT EXISTS inventory_batches (
   batch_id      SERIAL PRIMARY KEY,
