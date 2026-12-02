@@ -1,10 +1,11 @@
 import { publishEvent } from "../kafka/producer.js";
 import { processEvent } from "../services/fifoService.js";
+import { randomUUID } from "node:crypto";
 
 /* POST /api/events — push one event. */
 export async function pushEvent(req, res, next) {
   try {
-    const event = { timestamp: new Date().toISOString(), ...req.body };
+    const event = { ...req.body, event_id: req.body?.event_id || randomUUID(), timestamp: req.body?.timestamp || new Date().toISOString() };
     const viaKafka = await publishEvent(event);
     if (!viaKafka) await processEvent(event);
     res.json({ ok: true, via: viaKafka ? "kafka" : "direct", event });
@@ -28,14 +29,14 @@ export async function simulate(req, res, next) {
       events.push(
         isPurchase
           ? {
-              product_id,
+              event_id: randomUUID(), product_id,
               event_type: "purchase",
               quantity: 10 + Math.floor(Math.random() * 41),
               unit_price: Number((80 + Math.random() * 60).toFixed(2)),
               timestamp: new Date().toISOString(),
             }
           : {
-              product_id,
+              event_id: randomUUID(), product_id,
               event_type: "sale",
               quantity: 1 + Math.floor(Math.random() * 15),
               timestamp: new Date().toISOString(),
