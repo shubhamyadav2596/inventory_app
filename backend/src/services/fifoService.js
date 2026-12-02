@@ -1,5 +1,6 @@
 import pool from "../db/pool.js";
 import { broadcast } from "./eventBus.js";
+import { randomUUID } from "node:crypto";
 
 
 /** Ensure the product row exists (auto-create on first event). */
@@ -15,10 +16,18 @@ async function ensureProduct(client, productId) {
 /**
  * Handle a PURCHASE event → create a new FIFO batch.
  */
-export async function recordPurchase({ product_id, quantity, unit_price, timestamp }) {
+export async function recordPurchase({ product_id, quantity, unit_price, timestamp, event_id }) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const { rows: accepted } = await client.query(
+      `INSERT INTO processed_events (event_id) VALUES ($1)
+       ON CONFLICT DO NOTHING RETURNING event_id`, [event_id]
+    );
+    if (!accepted.length) {
+      await client.query("COMMIT");
+      return { duplicate: true, event_id };
+    }
     await ensureProduct(client, product_id);
 
     const { rows } = await client.query(
@@ -40,10 +49,18 @@ export async function recordPurchase({ product_id, quantity, unit_price, timesta
   }
 }
 
-export async function recordSale({ product_id, quantity, timestamp }) {
+export async function recordSale({ product_id, quantity, timestamp, event_id }) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const { rows: accepted } = await client.query(
+      `INSERT INTO processed_events (event_id) VALUES ($1)
+       ON CONFLICT DO NOTHING RETURNING event_id`, [event_id]
+    );
+    if (!accepted.length) {
+      await client.query("COMMIT");
+      return { duplicate: true, event_id };
+    }
     await ensureProduct(client, product_id);
 
     // 1. Oldest open batches first, locked for this transaction
@@ -71,13 +88,14 @@ export async function recordSale({ product_id, quantity, timestamp }) {
     for (const batch of batches) {
       if (needed === 0) break;
       const take = Math.min(needed, batch.remaining_qty);
-      const cost = take * Number(batch.unit_price);
+      const unitPriceCents = Math.round(Number(batch.unit_price) * 100);
+      const costCents = take * unitPriceCents;
 
       allocations.push({
         batch_id: batch.batch_id,
         quantity: take,
-        unit_price: Number(batch.unit_price),
-        cost,
+        unit_price: unitPriceCents / 100,
+        cost: costCents / 100,
       });
 
       await client.query(
@@ -87,7 +105,7 @@ export async function recordSale({ product_id, quantity, timestamp }) {
         [take, batch.batch_id]
       );
 
-      totalCost += cost;
+      totalCost += costCents;
       needed -= take;
     }
 
@@ -96,7 +114,7 @@ export async function recordSale({ product_id, quantity, timestamp }) {
       `INSERT INTO sales (product_id, quantity, total_cost, sold_at)
        VALUES ($1, $2, $3, $4)
        RETURNING sale_id`,
-      [product_id, quantity, totalCost.toFixed(2), timestamp]
+      [product_id, quantity, (totalCost / 100).toFixed(2), timestamp]
     );
     const saleId = rows[0].sale_id;
 
@@ -110,7 +128,7 @@ export async function recordSale({ product_id, quantity, timestamp }) {
 
     await client.query("COMMIT");
     broadcast("inventory-update", { type: "sale", product_id });
-    return { sale_id: saleId, total_cost: totalCost, allocations };
+    return { sale_id: saleId, total_cost: totalCost / 100, allocations };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -124,20 +142,28 @@ export async function recordSale({ product_id, quantity, timestamp }) {
  */
 export async function processEvent(event) {
   const { product_id, event_type, quantity, unit_price, timestamp } = event || {};
+  const event_id = event?.event_id || randomUUID();
 
-  if (!product_id || !event_type || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
+  if (typeof event_id !== "string" || !event_id.trim() || event_id.length > 120) {
+    throw new Error("Invalid event: event_id must be a non-empty string of at most 120 characters");
+  }
+
+  if (typeof product_id !== "string" || !product_id.trim() || !["purchase", "sale"].includes(event_type) || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0) {
     throw new Error("Invalid event: product_id, event_type and positive quantity are required");
+  }
+  if (event?.timestamp && !Number.isFinite(Date.parse(event.timestamp))) {
+    throw new Error("Invalid event: timestamp must be a valid date");
   }
   const ts = timestamp || new Date().toISOString();
 
   if (event_type === "purchase") {
-    if (!Number.isFinite(Number(unit_price)) || Number(unit_price) < 0) {
-      throw new Error("Invalid event: purchase requires a non-negative unit_price");
+    if (!Number.isFinite(Number(unit_price)) || Number(unit_price) < 0 || !/^\d+(\.\d{1,2})?$/.test(String(unit_price))) {
+      throw new Error("Invalid event: purchase requires a non-negative unit_price with at most 2 decimals");
     }
-    return recordPurchase({ product_id, quantity: Number(quantity), unit_price: Number(unit_price), timestamp: ts });
+    return recordPurchase({ product_id: product_id.trim(), quantity: Number(quantity), unit_price: Number(unit_price), timestamp: ts, event_id });
   }
   if (event_type === "sale") {
-    return recordSale({ product_id, quantity: Number(quantity), timestamp: ts });
+    return recordSale({ product_id: product_id.trim(), quantity: Number(quantity), timestamp: ts, event_id });
   }
   throw new Error(`Unknown event_type "${event_type}"`);
 }
